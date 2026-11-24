@@ -2,18 +2,26 @@
 
 > **Result (placeholder, not measured yet):** Scorecard vs XGBoost: AUC, KS and the interpretability trade-off.
 
-Status: not started. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
+Status: setup. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
 
-## Business framing
+## Problem
 
-A lender must decide whom to approve. Scorecards are easy to explain and boosted trees can rank better. This project measures how much is gained and what explanation is lost.
+A lender must decide whom to approve. The model predicts serious delinquency (90 days past due or worse) within two years, `SeriousDlqin2yrs` in [Give Me Some Credit](data/README.md). Scorecards are easy to explain and boosted trees can rank better. This project measures how much is gained and what explanation is lost.
+
+## Evaluation
+
+Stratified 5-fold CV plus a stratified hold-out. Metrics: AUC, KS, Gini (ranking), Brier score and a calibration plot (probability quality). Decision view: approval rate against bad rate by cut-off.
+
+**Success:** the scorecard and XGBoost are compared on the same split with calibration, and this README states which one to ship and why.
 
 ## Results
 
-| Model or method | Main metric | Lift over baseline |
-|---|---|---|
-| Baseline: No-skill (AUC 0.5), then logistic regression on raw features. | TBD | - |
-| Final | TBD | TBD |
+| Model or method | AUC | KS | Gini | Brier |
+|---|---|---|---|---|
+| No-skill | 0.5 | TBD | TBD | TBD |
+| Logistic regression, raw features (baseline) | TBD | TBD | TBD | TBD |
+| WoE scorecard | TBD | TBD | TBD | TBD |
+| XGBoost | TBD | TBD | TBD | TBD |
 
 Figures go here from `reports/figures/`.
 

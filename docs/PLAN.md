@@ -12,10 +12,10 @@ Tests marked `skip` in `tests/test_core.py` define what a function must do. Remo
 
 ## Phase 0: Set up
 
-- [ ] Create a virtual environment and `pip install -r requirements.txt`
-- [ ] Download the data ([data/README.md](../data/README.md))
-- [ ] Run `ruff check .` and `python -m pytest`: smoke tests pass, core tests skip
-- [ ] Read the README draft and correct the problem, metric and success criteria
+- [x] Create a virtual environment and `pip install -r requirements.txt`
+- [x] Download the data ([data/README.md](../data/README.md))
+- [x] Run `ruff check .` and `python -m pytest`: smoke tests pass, core tests skip
+- [x] Read the README draft and correct the problem, metric and success criteria
 
 ## Phase 1: EDA
 
