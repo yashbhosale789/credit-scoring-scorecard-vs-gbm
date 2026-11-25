@@ -22,10 +22,10 @@ Tests marked `skip` in `tests/test_core.py` define what a function must do. Remo
 **Concept:** Missing values and outliers  
 **Files:** `notebooks/01_eda.ipynb`
 
-- [ ] First, split off the hold-out and do not look at it again.
-- [ ] Report the default rate.
-- [ ] Check missing values.
-- [ ] Inspect outliers such as age and debt ratio.
+- [x] First, split off the hold-out and do not look at it again.
+- [x] Report the default rate.
+- [x] Check missing values.
+- [x] Inspect outliers such as age and debt ratio.
 
 **Done when:** Cleaning rules written in DECISIONS.md.
 
