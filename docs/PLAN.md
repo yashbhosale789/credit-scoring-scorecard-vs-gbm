@@ -34,8 +34,8 @@ Tests marked `skip` in `tests/test_core.py` define what a function must do. Remo
 **Concept:** Logistic regression on raw features  
 **Files:** `notebooks/02_baseline.ipynb`
 
-- [ ] Fit inside a Pipeline.
-- [ ] Log AUC, KS and Brier.
+- [x] Fit inside a Pipeline.
+- [x] Log AUC, KS and Brier.
 
 **Done when:** First row in EXPERIMENTS.md.
 
@@ -67,7 +67,7 @@ Tests marked `skip` in `tests/test_core.py` define what a function must do. Remo
 **Concept:** KS, Gini, Brier, Platt vs isotonic  
 **Files:** `src/evaluate.py`, `reports/figures/`
 
-- [ ] Implement `ks_statistic`.
+- [x] Implement `ks_statistic`.
 - [ ] Compare both models.
 - [ ] Calibrate with Platt and isotonic, fitted off the training folds.
 
