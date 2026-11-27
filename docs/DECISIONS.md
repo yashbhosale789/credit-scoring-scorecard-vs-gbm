@@ -2,9 +2,10 @@
 
 | Topic | Decision or open question |
 |---|---|
-| Binning tool | optbinning, or manual if a custom rule is needed. |
-| Points scale | 600 points base, 20 points to double the odds, as in the plan. |
-| IV cut-off | Set in Phase 3 and record why. |
+| Binning tool | optbinning, `min_prebin_size` 0.02, trend `auto`. Chosen from 5-fold CV (so slightly optimistic): AUC 0.8586 against 0.8506 at the library default of 0.05, which also gives 60-89 days late a positive coefficient (only 4.87% of rows are late, so it gets no split). The monotonic variant scores 0.8563. Known limit: in 2 of 5 folds optbinning reports OPTIMAL but gives MonthlyIncome a single split. |
+| Points scale | 600 points = 50:1 good:bad odds, 20 points to double the odds, integer points. The plan gives no base odds, so 50:1 is this project's choice. Unseen bins get neutral (WoE 0) points. Summed points differ from the exact score by about 3 at most (mean gap 0.72); training scores run 393 to 636, median 592. |
+| IV cut-off | 0.02, a common rule of thumb for a column with no useful signal. It drops nothing on the full training data (lowest: NumberOfDependents, 0.0376). The monotonic variant (not chosen) drops NumberRealEstateLoansOrLines (IV about 0.010) on all rows and in every fold. Inside CV folds it drops MonthlyIncome in 2 of 5, through the unstable binning above. |
+| WoE convention | ln(share of goods / share of bads), so higher is safer and coefficients should be negative. Bins are [low, high). Missing values are their own bin. A bin with no goods or no bads gets WoE 0 (the single missing age); columns with nothing missing at fit also show a 0 "Missing" row. |
 | Hold-out split | Drop the row ID and exact duplicate rows, then hold out 20% (the usual size, about 2,000 defaults), stratified because defaults are rare, seed 42. Leaves 119,512 training rows (default rate 6.70%). Dedup stops rows identical including the outcome landing on both sides; some may be distinct applicants. |
 | Age < 18 | Set to missing. Not a valid applicant age; 1 training row (minimum 0). Ages over 90 (390 rows) are kept: unusual but possible. |
 | Late-payment codes >= 96 | Set to missing in all three late-payment columns. 170 training rows (4 with 96, 166 with 98), always in all three at once; the next largest value is 17, so they look like codes. Their default rate is 62.9% against 6.6%: blanking loses this signal unless Phase 2 keeps a missing indicator. |

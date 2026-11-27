@@ -44,10 +44,10 @@ Tests marked `skip` in `tests/test_core.py` define what a function must do. Remo
 **Concept:** WoE, IV and points scaling  
 **Files:** `src/features.py`, `src/train.py`, `notebooks/03_modeling.ipynb`
 
-- [ ] Bin features on training rows.
-- [ ] Drop low-IV features.
-- [ ] Fit logistic regression on WoE values.
-- [ ] Scale to points.
+- [x] Bin features on training rows.
+- [x] Drop low-IV features.
+- [x] Fit logistic regression on WoE values.
+- [x] Scale to points.
 
 **Done when:** WoE test passes and a points table is saved.  
 **Watch for:** Binning on all data.

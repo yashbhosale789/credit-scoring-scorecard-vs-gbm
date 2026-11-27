@@ -1,15 +1,18 @@
 import numpy as np
 import pandas as pd
 import pytest
+from optbinning import OptimalBinning
 from scipy.stats import ks_2samp
+from sklearn.base import clone
 from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_score
+from sklearn.pipeline import make_pipeline
 
 from src.evaluate import ks_statistic
-from src.features import LATE_COUNTS, apply_woe, clean, fit_woe, split
-from src.train import baseline, folds
+from src.features import LATE_COUNTS, WoeEncoder, apply_woe, clean, fit_woe, split
+from src.train import baseline, folds, main, points_table, score_points, scorecard
 
 
-@pytest.mark.skip(reason="Enable in Phase 3: WoE functions")
 def test_woe_is_learned_from_training_rows_only():
     x = pd.Series(["a"] * 4 + ["b"] * 4)
     y = pd.Series([0, 0, 0, 1, 0, 1, 1, 1])
@@ -213,3 +216,271 @@ def test_folds_first_test_fold_is_pinned_to_seed_42():
     y = np.array([1] * 10 + [0] * 40)
     _, test_idx = next(iter(folds().split(np.zeros((50, 1)), y)))
     assert sorted(test_idx.tolist()) == [1, 3, 13, 18, 21, 22, 34, 37, 40, 43]
+
+
+def test_woe_of_a_category_without_goods_or_without_bads_is_zero():
+    x = pd.Series(["goods", "goods", "bads", "bads", "mixed", "mixed"])
+    woe = fit_woe(x, pd.Series([0, 0, 1, 1, 0, 1]))
+    assert woe == {"goods": 0.0, "bads": 0.0, "mixed": pytest.approx(0.0)}
+
+
+@pytest.mark.parametrize("y", [[0, 0, 0], [1, 1, 1], [0, 1, 2]])
+def test_woe_raises_unless_y_has_both_classes_only(y):
+    with pytest.raises(ValueError):
+        fit_woe(pd.Series(["a", "b", "c"]), pd.Series(y))
+
+
+def test_apply_woe_maps_unseen_to_zero_and_keeps_the_index():
+    x = pd.Series(["a", "new", "a"], index=[7, 3, 5])
+    out = apply_woe(x, {"a": 0.5})
+    pd.testing.assert_series_equal(out, pd.Series([0.5, 0.0, 0.5], index=[7, 3, 5]))
+
+
+def _steps():
+    """x = 0, 1, 2, 3 on 100 rows each with 5, 20, 45 and 70 bads (140 bads, 260 goods)."""
+    X = pd.DataFrame({"x": np.repeat([0.0, 1.0, 2.0, 3.0], 100)}, index=range(1000, 1400))
+    y = np.concatenate([[1] * bads + [0] * (100 - bads) for bads in (5, 20, 45, 70)])
+    return X, y
+
+
+def _woe(goods, bads, all_goods=260, all_bads=140):
+    return np.log((goods / all_goods) / (bads / all_bads))
+
+
+STEP_WOE = [_woe(95, 5), _woe(80, 20), _woe(55, 45), _woe(30, 70)]
+
+
+def test_encoder_bins_come_from_fit_and_do_not_change_at_transform():
+    X, y = _steps()
+    encoder = WoeEncoder().fit(X, y)  # y is a plain array, X has its own index
+    assert encoder.splits_["x"].tolist() == [0.5, 1.5, 2.5]
+    woe = dict(encoder.woe_["x"])
+    out = encoder.transform(pd.DataFrame({"x": [100.0, -100.0, 1.2, np.inf]}, index=[9, 4, 6, 2]))
+    assert out.index.tolist() == [9, 4, 6, 2]
+    assert out["x"].tolist() == pytest.approx([STEP_WOE[i] for i in (3, 0, 1, 3)])
+    assert encoder.splits_["x"].tolist() == [0.5, 1.5, 2.5]
+    assert encoder.woe_["x"] == woe
+
+
+def _steps_with_missing():
+    """_steps() plus 100 missing rows with 10 bads (150 bads, 350 goods)."""
+    X, y = _steps()
+    X = pd.concat([X, pd.DataFrame({"x": [np.nan] * 100}, index=range(100))])
+    return X, np.concatenate([y, [1] * 10 + [0] * 90])
+
+
+def test_encoder_gives_missing_values_their_own_bin():
+    X, y = _steps_with_missing()
+    encoder = WoeEncoder().fit(X, y)
+    assert encoder.splits_["x"].tolist() == [0.5, 1.5, 2.5]
+    assert encoder.woe_["x"]["Missing"] == pytest.approx(_woe(90, 10, 350, 150))
+    out = encoder.transform(pd.DataFrame({"x": [np.nan, 3.0]}))
+    assert out["x"].tolist() == pytest.approx([_woe(90, 10, 350, 150), _woe(30, 70, 350, 150)])
+
+
+def test_encoder_gives_missing_woe_zero_when_none_was_seen_at_fit():
+    X, y = _steps()
+    out = WoeEncoder().fit(X, y).transform(pd.DataFrame({"x": [np.nan]}))
+    assert out["x"].tolist() == [0.0]
+
+
+def test_encoder_puts_a_value_on_a_split_in_the_upper_bin():
+    X, y = _steps()
+    encoder = WoeEncoder().fit(X, y)
+    on_and_below = pd.DataFrame({"x": [0.5, np.nextafter(0.5, 0), 2.5, np.nextafter(2.5, 0)]})
+    out = encoder.transform(on_and_below)
+    assert out["x"].tolist() == pytest.approx([STEP_WOE[i] for i in (1, 0, 3, 2)])
+
+
+def _steps_with_noise():
+    """_steps() plus "noise", spread the same way over goods and bads, so its IV is about 0."""
+    X, y = _steps()
+    noise = np.empty(len(y))
+    noise[y == 1] = np.arange(140) % 4
+    noise[y == 0] = np.arange(260) % 4
+    return X.assign(noise=noise), y
+
+
+def test_encoder_drops_a_column_below_min_iv():
+    X, y = _steps_with_noise()
+    encoder = WoeEncoder().fit(X, y)
+    assert encoder.iv_["noise"] < 0.02
+    assert encoder.features_ == ["x"]
+    assert list(encoder.transform(X).columns) == ["x"]
+    shares = [(95, 5), (80, 20), (55, 45), (30, 70)]
+    iv = sum((good / 260 - bad / 140) * _woe(good, bad) for good, bad in shares)
+    assert encoder.iv_["x"] == pytest.approx(iv)
+
+
+def test_encoder_keeps_a_column_whose_iv_equals_min_iv():
+    X, y = _steps()
+    iv = WoeEncoder().fit(X, y).iv_["x"]
+    assert WoeEncoder(min_iv=iv).fit(X, y).features_ == ["x"]
+    assert WoeEncoder(min_iv=np.nextafter(iv, np.inf)).fit(X, y).features_ == []
+
+
+def test_encoder_raises_naming_the_column_when_the_solver_is_not_optimal(monkeypatch):
+    X, y = _steps()
+    monkeypatch.setattr(OptimalBinning, "status", property(lambda self: "FEASIBLE"))
+    with pytest.raises(ValueError, match="'x'.*FEASIBLE"):
+        WoeEncoder().fit(X, y)
+
+
+def test_encoder_works_with_sklearn_clone_and_pipeline():
+    X, y = _steps()
+    encoder = WoeEncoder(min_prebin_size=0.1, monotonic_trend="descending", min_iv=0.5)
+    assert clone(encoder).get_params() == encoder.get_params()
+    pipe = make_pipeline(WoeEncoder(), LogisticRegression()).fit(X, y)
+    proba = clone(pipe).fit(X, y).predict_proba(X)[:, 1]
+    assert proba[-1] > proba[0]
+
+
+@pytest.mark.parametrize(
+    "params, size, trend",
+    [({}, 0.02, "auto"), ({"min_prebin_size": 0.3, "monotonic_trend": "ascending"}, 0.3, "ascending")],
+)
+def test_encoder_passes_its_parameters_to_optimal_binning(monkeypatch, params, size, trend):
+    calls = []
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+        return OptimalBinning(**kwargs)
+
+    monkeypatch.setattr("src.features.OptimalBinning", spy)
+    X, y = _steps()
+    WoeEncoder(**params).fit(X, y)
+    assert calls == [{"dtype": "numerical", "min_prebin_size": size, "monotonic_trend": trend}]
+
+
+def test_encoder_default_iv_cut_off_is_two_percent():
+    assert WoeEncoder().get_params() == {"min_prebin_size": 0.02, "monotonic_trend": "auto", "min_iv": 0.02}
+
+
+def test_scorecard_is_woe_encoder_then_plain_logistic_regression():
+    model = scorecard(min_iv=0.5)
+    assert [type(step) for _, step in model.steps] == [WoeEncoder, LogisticRegression]
+    assert model[0].min_iv == 0.5
+    assert model[-1].get_params() == LogisticRegression(max_iter=1000).get_params()
+
+
+def _fitted(X, y):
+    model = scorecard().fit(X, y)
+    return model, points_table(model)
+
+
+def test_points_are_600_at_50_to_1_and_20_more_per_doubling_of_the_odds():
+    X, y = _steps_with_noise()
+    X = X.assign(z=np.arange(len(X)) % 100 // 50 + X["x"])  # a second kept feature
+    model = scorecard().fit(X, y)
+    assert model[0].features_ == ["x", "z"]
+    score = score_points(model, X).sum(axis=1)
+    odds_good = np.exp(-model.decision_function(X))
+    expected = 600 + 20 * np.log2(odds_good / 50)
+    assert np.ptp(expected) > 50  # wide enough that a flipped sign cannot hide in the rounding
+    assert np.abs(score - expected).max() <= 0.5 * 2
+
+
+def test_points_table_has_every_fitted_bin_and_a_neutral_missing_row():
+    X, y = _steps_with_noise()
+    model, table = _fitted(X, y)
+    assert list(table.columns) == ["feature", "bin", "woe", "points"]
+    assert table["feature"].tolist() == ["x"] * 5  # "noise" was dropped
+    assert table["bin"].tolist() == ["[-inf, 0.5)", "[0.5, 1.5)", "[1.5, 2.5)", "[2.5, inf)", "Missing"]
+    assert table["woe"].tolist() == pytest.approx([*STEP_WOE, 0.0])
+    assert table["points"].dtype.kind == "i"
+    assert table["points"].iloc[:4].is_monotonic_decreasing  # more bads, fewer points
+    coef, intercept = model[-1].coef_[0, 0], model[-1].intercept_[0]
+    neutral = round(600 - 20 / np.log(2) * (np.log(50) + intercept))
+    assert table["points"].iloc[-1] == neutral
+    assert table["points"].iloc[0] == round(600 - 20 / np.log(2) * (np.log(50) + intercept + coef * STEP_WOE[0]))
+
+
+def test_points_table_uses_the_fitted_missing_bin():
+    X, y = _steps_with_missing()
+    _, table = _fitted(X, y)
+    assert table["bin"].tolist()[-1] == "Missing" and len(table) == 5
+    assert table["woe"].iloc[-1] == pytest.approx(_woe(90, 10, 350, 150))
+
+
+def test_score_points_gives_each_row_the_table_points_of_its_bins():
+    X, y = _steps_with_noise()
+    model, table = _fitted(X, y)
+    new = pd.DataFrame({"x": [0.0, 0.5, 9.0, np.nan], "noise": [1.0] * 4}, index=[8, 2, 5, 1])
+    out = score_points(model, new)
+    points = dict(zip(table["bin"], table["points"]))
+    assert list(out.columns) == ["x"]
+    assert out.index.tolist() == [8, 2, 5, 1]
+    assert out["x"].dtype.kind == "i"
+    # the last row is missing although fit saw no missing value: neutral points
+    assert out["x"].tolist() == [points[b] for b in ["[-inf, 0.5)", "[0.5, 1.5)", "[2.5, inf)", "Missing"]]
+
+
+def _credit_frame(n=500):
+    """Synthetic rows with the Give Me Some Credit columns: 100 bads, some missing values and 96+ codes."""
+    rng = np.random.default_rng(0)
+    y = (np.arange(n) % 5 == 0).astype(int)
+    late = {col: rng.integers(0, 3, n) + y * rng.integers(0, 2, n) for col in LATE_COUNTS}
+    df = pd.DataFrame(
+        {
+            "Unnamed: 0": np.arange(1, n + 1),
+            "SeriousDlqin2yrs": y,
+            "RevolvingUtilizationOfUnsecuredLines": rng.random(n) + 0.5 * y,
+            "age": rng.integers(21, 80, n) - 8 * y,
+            "DebtRatio": rng.random(n),
+            "MonthlyIncome": rng.integers(1000, 9000, n).astype(float),
+            "NumberOfOpenCreditLinesAndLoans": rng.integers(0, 15, n),
+            "NumberRealEstateLoansOrLines": rng.integers(0, 4, n),
+            "NumberOfDependents": rng.integers(0, 4, n).astype(float),
+            **late,
+        }
+    )
+    df.loc[::7, "MonthlyIncome"] = np.nan
+    df.loc[::11, LATE_COUNTS] = 98
+    return df
+
+
+def test_main_writes_an_lf_points_file_and_learns_from_training_rows_only(tmp_path, monkeypatch, capsys):
+    def run(df, name):
+        data, points = tmp_path / f"{name}.csv", tmp_path / f"{name}_points.csv"
+        df.set_index("Unnamed: 0").rename_axis(None).to_csv(data)  # blank ID header, as in the real file
+        monkeypatch.setattr("src.train.DATA_PATH", data)
+        monkeypatch.setattr("src.train.POINTS_PATH", points)
+        main()
+        return points.read_bytes(), capsys.readouterr().out
+
+    df = _credit_frame()
+    train, holdout = split(df)
+    # Change only the hold-out rows' features: nothing main() reports may move.
+    changed = df.copy()
+    features = [c for c in df.columns if c not in ("Unnamed: 0", "SeriousDlqin2yrs")]
+    changed.loc[holdout.index, features] = 7
+    changed.loc[holdout.index, "MonthlyIncome"] = 1e6 + np.arange(len(holdout))
+    assert split(changed)[1].index.equals(holdout.index)
+
+    written, printed = run(df, "a")
+    assert run(changed, "b") == (written, printed)
+    assert b"\r" not in written and written.startswith(b"feature,bin,woe,points\n")
+
+    train = clean(train)
+    X, y = train.drop(columns="SeriousDlqin2yrs"), train["SeriousDlqin2yrs"]
+    expected = points_table(scorecard().fit(X, y))
+    pd.testing.assert_frame_equal(pd.read_csv(tmp_path / "a_points.csv"), expected, check_dtype=False)
+    auc = cross_val_score(scorecard(), X, y, cv=folds(), scoring="roc_auc").mean()
+    assert f"AUC {auc:.4f}, KS 0." in printed and "Brier 0." in printed
+
+
+def test_summed_points_are_the_table_points_of_each_kept_feature():
+    X, y = _steps_with_noise()
+    X = X.assign(z=np.arange(len(X)) % 100 // 50 + X["x"])[["noise", "x", "z"]]  # dropped column first
+    model, table = _fitted(X, y)
+    assert model[0].features_ == ["x", "z"]
+    new = pd.DataFrame({"noise": [0.0] * 3, "x": [3.0, 0.0, np.nan], "z": [0.0, 4.0, 2.0]})
+    out = score_points(model, new)
+    total = 0
+    for name in ["x", "z"]:
+        rows = table.loc[table["feature"] == name, "points"].to_numpy()  # bins in order, Missing last
+        position = np.digitize(new[name], model[0].splits_[name])
+        picked = rows[np.where(new[name].isna(), len(rows) - 1, position)]
+        assert out[name].tolist() == picked.tolist()
+        total = total + picked
+    assert out.sum(axis=1).tolist() == total.tolist()

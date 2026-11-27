@@ -2,7 +2,7 @@
 
 > **Result (placeholder, not measured yet):** Scorecard vs XGBoost: AUC, KS and the interpretability trade-off.
 
-Status: baseline. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
+Status: scorecard. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
 
 ## Problem
 
@@ -19,11 +19,11 @@ Stratified 5-fold CV plus a stratified hold-out. Metrics: AUC, KS, Gini (ranking
 | Model or method | AUC | KS | Gini | Brier |
 |---|---|---|---|---|
 | No-skill | 0.500 | 0.000 | 0.000 | 0.0625 |
-| Logistic regression, raw features (baseline) | 0.852 | 0.548 | 0.704 | 0.0511 |
-| WoE scorecard | TBD | TBD | TBD | TBD |
+| Logistic regression, cleaned columns (baseline) | 0.852 | 0.548 | 0.704 | 0.0511 |
+| WoE scorecard | 0.859 | 0.561 | 0.717 | 0.0504 |
 | XGBoost | TBD | TBD | TBD | TBD |
 
-No-skill and baseline figures are 5-fold CV means on the training rows ([notebooks/02_baseline.ipynb](notebooks/02_baseline.ipynb)); the hold-out has not been used yet.
+No-skill, baseline and scorecard figures are 5-fold CV means on the training rows ([notebooks/02_baseline.ipynb](notebooks/02_baseline.ipynb), [notebooks/03_modeling.ipynb](notebooks/03_modeling.ipynb)); the hold-out has not been used for fitting or scoring.
 
 Figures go here from `reports/figures/`.
 
