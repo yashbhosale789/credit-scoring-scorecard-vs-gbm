@@ -1,3 +1,5 @@
+from functools import partial
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -5,12 +7,21 @@ from optbinning import OptimalBinning
 from scipy.stats import ks_2samp
 from sklearn.base import clone
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import cross_val_score
+from sklearn.metrics import roc_auc_score
 from sklearn.pipeline import make_pipeline
 
 from src.evaluate import ks_statistic
 from src.features import LATE_COUNTS, WoeEncoder, apply_woe, clean, fit_woe, split
-from src.train import baseline, folds, main, points_table, score_points, scorecard
+from src.train import (
+    MONOTONE,
+    baseline,
+    boosted,
+    folds,
+    main,
+    points_table,
+    score_points,
+    scorecard,
+)
 
 
 def test_woe_is_learned_from_training_rows_only():
@@ -415,8 +426,10 @@ def test_score_points_gives_each_row_the_table_points_of_its_bins():
     assert out["x"].tolist() == [points[b] for b in ["[-inf, 0.5)", "[0.5, 1.5)", "[2.5, inf)", "Missing"]]
 
 
-def _credit_frame(n=500):
-    """Synthetic rows with the Give Me Some Credit columns: 100 bads, some missing values and 96+ codes."""
+def _credit_frame(n=1500):
+    """Synthetic rows with the Give Me Some Credit columns: 20% bads, some missing values and 96+ codes.
+
+    Large enough for boosted() to split: min_child_weight 50 needs a hessian sum of 50 on each side."""
     rng = np.random.default_rng(0)
     y = (np.arange(n) % 5 == 0).astype(int)
     late = {col: rng.integers(0, 3, n) + y * rng.integers(0, 2, n) for col in LATE_COUNTS}
@@ -448,6 +461,9 @@ def test_main_writes_an_lf_points_file_and_learns_from_training_rows_only(tmp_pa
         main()
         return points.read_bytes(), capsys.readouterr().out
 
+    # One thread: on a frame this small, XGBoost's threads cost far more than they save.
+    single = partial(boosted, n_jobs=1)
+    monkeypatch.setattr("src.train.boosted", single)
     df = _credit_frame()
     train, holdout = split(df)
     # Change only the hold-out rows' features: nothing main() reports may move.
@@ -465,8 +481,19 @@ def test_main_writes_an_lf_points_file_and_learns_from_training_rows_only(tmp_pa
     X, y = train.drop(columns="SeriousDlqin2yrs"), train["SeriousDlqin2yrs"]
     expected = points_table(scorecard().fit(X, y))
     pd.testing.assert_frame_equal(pd.read_csv(tmp_path / "a_points.csv"), expected, check_dtype=False)
-    auc = cross_val_score(scorecard(), X, y, cv=folds(), scoring="roc_auc").mean()
-    assert f"AUC {auc:.4f}, KS 0." in printed and "Brier 0." in printed
+    lines, aucs = [], []
+    for label, model in (("scorecard", scorecard()), ("xgboost", single())):
+        metrics = []
+        for fit_rows, test_rows in folds().split(X, y):
+            p = model.fit(X.iloc[fit_rows], y.iloc[fit_rows]).predict_proba(X.iloc[test_rows])[:, 1].astype(float)
+            actual = y.iloc[test_rows].to_numpy()
+            ks = ks_2samp(p[actual == 1], p[actual == 0]).statistic
+            metrics.append((roc_auc_score(actual, p), ks, np.mean((p - actual) ** 2)))
+        auc, ks, brier = np.mean(metrics, axis=0)
+        aucs.append(auc)
+        lines.append(f"{label}, 5-fold CV: AUC {auc:.4f}, KS {ks:.4f}, Brier {brier:.4f}\n")
+    assert printed == "".join(lines)
+    assert aucs[1] > 0.7  # XGBoost really splits on this frame
 
 
 def test_summed_points_are_the_table_points_of_each_kept_feature():
@@ -484,3 +511,63 @@ def test_summed_points_are_the_table_points_of_each_kept_feature():
         assert out[name].tolist() == picked.tolist()
         total = total + picked
     assert out.sum(axis=1).tolist() == total.tolist()
+
+
+def test_boosted_settings_and_overrides():
+    defaults = {"n_estimators": 300, "learning_rate": 0.05, "max_depth": 3, "min_child_weight": 50}
+    params = boosted().get_params()
+    assert {k: params[k] for k in defaults} == defaults
+    assert params["random_state"] == 42
+    assert params["subsample"] is None and params["colsample_bytree"] is None
+    changed = boosted(max_depth=2, reg_lambda=7).get_params()  # one default, one not in them
+    assert changed["max_depth"] == 2 and changed["reg_lambda"] == 7
+    assert changed["n_estimators"] == 300 and changed["min_child_weight"] == 50
+
+
+def test_boosted_takes_missing_values_and_learns_from_them():
+    rng = np.random.default_rng(0)
+    y = (rng.random(2000) < 0.2).astype(int)
+    X = pd.DataFrame({"a": rng.random(2000), "b": rng.random(2000)})
+    X.loc[(y == 1) & (rng.random(2000) < 0.7), "a"] = np.nan  # here only missingness carries signal
+    model = boosted().fit(X, y)
+    risk = model.predict_proba(pd.DataFrame({"a": [np.nan, 0.5], "b": [0.5, 0.5]}))[:, 1]
+    assert np.isfinite(risk).all()
+    assert risk[0] > risk[1] + 0.3
+
+
+# +1: risk may only rise with the column, -1: only fall. Written out here, not read from MONOTONE.
+DIRECTIONS = {
+    "NumberOfTime30-59DaysPastDueNotWorse": 1,
+    "NumberOfTime60-89DaysPastDueNotWorse": 1,
+    "NumberOfTimes90DaysLate": 1,
+    "RevolvingUtilizationOfUnsecuredLines": 1,
+    "age": -1,
+}
+
+
+@pytest.fixture(scope="module")
+def constraint_sweeps():
+    """Fit both models on data whose every column mostly follows its direction but reverses in the middle,
+    then sweep one column at a time: {(constrained, column): risk, one row per base row}."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.random((8000, len(DIRECTIONS))), columns=list(DIRECTIONS))
+    effect = 4 * X - 2.5 * ((X > 0.4) & (X < 0.6))
+    logit = effect @ pd.Series(DIRECTIONS)
+    y = (rng.random(len(X)) < 1 / (1 + np.exp(logit.mean() - logit))).astype(int)
+    grid = np.linspace(0, 1, 101)
+    base = X.iloc[:50]
+    sweeps = {}
+    for constrained, model in ((True, boosted(monotone_constraints=MONOTONE)), (False, boosted())):
+        model.fit(X, y)
+        for column in DIRECTIONS:
+            rows = base.loc[base.index.repeat(len(grid))].assign(**{column: np.tile(grid, len(base))})
+            sweeps[constrained, column] = model.predict_proba(rows)[:, 1].reshape(len(base), -1)
+    return sweeps
+
+
+@pytest.mark.parametrize("column", DIRECTIONS)
+def test_constraint_holds_only_in_the_constrained_model(constraint_sweeps, column):
+    wrong_way = {c: (-DIRECTIONS[column] * np.diff(constraint_sweeps[c, column])).max() for c in (True, False)}
+    assert wrong_way[False] > 0.01  # the data really does pull the wrong way
+    assert wrong_way[True] <= 1e-6
+    assert np.ptp(constraint_sweeps[True, column], axis=1).mean() > 0.05  # not flattened away

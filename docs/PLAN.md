@@ -57,8 +57,8 @@ Tests marked `skip` in `tests/test_core.py` define what a function must do. Remo
 **Concept:** Boosting and monotonic constraints  
 **Files:** `src/train.py`
 
-- [ ] Light tuning.
-- [ ] Try monotonic constraints and note the cost.
+- [x] Light tuning.
+- [x] Try monotonic constraints and note the cost.
 
 **Done when:** Both models run from `python -m src.train`.
 

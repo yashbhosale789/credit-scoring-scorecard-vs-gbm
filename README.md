@@ -1,8 +1,8 @@
 # credit-scoring-scorecard-vs-gbm
 
-> **Result (placeholder, not measured yet):** Scorecard vs XGBoost: AUC, KS and the interpretability trade-off.
+> **Result:** Tuned XGBoost scores AUC 0.865 and KS 0.572 against 0.859 and 0.561 for the WoE scorecard (5-fold CV on the training rows; both models' settings were chosen on these folds, so both scores are slightly optimistic).
 
-Status: scorecard. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
+Status: XGBoost. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
 
 ## Problem
 
@@ -21,9 +21,9 @@ Stratified 5-fold CV plus a stratified hold-out. Metrics: AUC, KS, Gini (ranking
 | No-skill | 0.500 | 0.000 | 0.000 | 0.0625 |
 | Logistic regression, cleaned columns (baseline) | 0.852 | 0.548 | 0.704 | 0.0511 |
 | WoE scorecard | 0.859 | 0.561 | 0.717 | 0.0504 |
-| XGBoost | TBD | TBD | TBD | TBD |
+| XGBoost (unconstrained) | 0.865 | 0.572 | 0.731 | 0.0493 |
 
-No-skill, baseline and scorecard figures are 5-fold CV means on the training rows ([notebooks/02_baseline.ipynb](notebooks/02_baseline.ipynb), [notebooks/03_modeling.ipynb](notebooks/03_modeling.ipynb)); the hold-out has not been used for fitting or scoring.
+No-skill, baseline, scorecard and XGBoost figures are 5-fold CV means on the training rows ([notebooks/02_baseline.ipynb](notebooks/02_baseline.ipynb), [notebooks/03_modeling.ipynb](notebooks/03_modeling.ipynb)); the hold-out has not been used for fitting or scoring.
 
 Figures go here from `reports/figures/`.
 
