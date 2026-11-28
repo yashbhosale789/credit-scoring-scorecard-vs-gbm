@@ -10,6 +10,7 @@ from sklearn.metrics import make_scorer
 from sklearn.model_selection import StratifiedKFold, cross_validate
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
+from xgboost import XGBClassifier
 
 from src.evaluate import ks_statistic
 from src.features import WoeEncoder, bin_labels, clean, split
@@ -45,6 +46,27 @@ def scorecard(**encoder_params) -> Pipeline:
     )
 
 
+MONOTONE: dict[str, int] = {
+    "NumberOfTime30-59DaysPastDueNotWorse": 1,
+    "NumberOfTime60-89DaysPastDueNotWorse": 1,
+    "NumberOfTimes90DaysLate": 1,
+    "RevolvingUtilizationOfUnsecuredLines": 1,
+    "age": -1,
+}
+
+
+def boosted(**params) -> XGBClassifier:
+    """Lightly tuned XGBoost on already-cleaned features; pass monotone_constraints=MONOTONE to constrain."""
+    defaults = {
+        "n_estimators": 300,
+        "learning_rate": 0.05,
+        "max_depth": 3,
+        "min_child_weight": 50,
+        "random_state": SEED,
+    }
+    return XGBClassifier(**{**defaults, **params})
+
+
 def _points(model: Pipeline, woe, coef):
     """Integer points on the 600 = 50:1, +20 doubles the odds scale; intercept and offset are shared out."""
     n = len(model[0].features_)
@@ -77,7 +99,7 @@ def score_points(model: Pipeline, X: pd.DataFrame) -> pd.DataFrame:
 
 
 def main() -> None:
-    """Write the scorecard points table and print 5-fold CV metrics; the hold-out is not used."""
+    """Write the scorecard points table and print 5-fold CV metrics for the scorecard and XGBoost; the hold-out is not used."""
     train, _ = split(pd.read_csv(DATA_PATH))
     train = clean(train)
     X, y = train.drop(columns="SeriousDlqin2yrs"), train["SeriousDlqin2yrs"]
@@ -89,15 +111,16 @@ def main() -> None:
         "ks": make_scorer(ks_statistic, response_method="predict_proba"),
         "brier": "neg_brier_score",
     }
-    cv = cross_validate(
-        scorecard(), X, y, cv=folds(), scoring=scoring, error_score="raise"
-    )
-    auc, ks, brier = (
-        cv["test_auc"].mean(),
-        cv["test_ks"].mean(),
-        -cv["test_brier"].mean(),
-    )
-    print(f"scorecard, 5-fold CV: AUC {auc:.4f}, KS {ks:.4f}, Brier {brier:.4f}")
+    for label, model in (("scorecard", scorecard()), ("xgboost", boosted())):
+        cv = cross_validate(
+            model, X, y, cv=folds(), scoring=scoring, error_score="raise"
+        )
+        auc, ks, brier = (
+            cv["test_auc"].mean(),
+            cv["test_ks"].mean(),
+            -cv["test_brier"].mean(),
+        )
+        print(f"{label}, 5-fold CV: AUC {auc:.4f}, KS {ks:.4f}, Brier {brier:.4f}")
 
 
 if __name__ == "__main__":
