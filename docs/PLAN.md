@@ -68,8 +68,8 @@ Tests marked `skip` in `tests/test_core.py` define what a function must do. Remo
 **Files:** `src/evaluate.py`, `reports/figures/`
 
 - [x] Implement `ks_statistic`.
-- [ ] Compare both models.
-- [ ] Calibrate with Platt and isotonic, fitted off the training folds.
+- [x] Compare both models.
+- [x] Calibrate with Platt and isotonic, fitted off the training folds.
 
 **Done when:** KS test passes and a comparison table exists.  
 **Watch for:** Calibrating on the test set.

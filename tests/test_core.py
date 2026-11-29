@@ -6,11 +6,16 @@ import pytest
 from optbinning import OptimalBinning
 from scipy.stats import ks_2samp
 from sklearn.base import clone
+from sklearn.impute import SimpleImputer
+from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import KFold, cross_val_predict
 from sklearn.pipeline import make_pipeline
+from xgboost import XGBClassifier
 
-from src.evaluate import ks_statistic
+from src.evaluate import calibrated, compare, ks_statistic
+from src.evaluate import main as evaluate_main
 from src.features import LATE_COUNTS, WoeEncoder, apply_woe, clean, fit_woe, split
 from src.train import (
     MONOTONE,
@@ -571,3 +576,115 @@ def test_constraint_holds_only_in_the_constrained_model(constraint_sweeps, colum
     assert wrong_way[False] > 0.01  # the data really does pull the wrong way
     assert wrong_way[True] <= 1e-6
     assert np.ptp(constraint_sweeps[True, column], axis=1).mean() > 0.05  # not flattened away
+
+
+def _noisy(n=600):
+    """Two informative columns, about 25% bads."""
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame(rng.normal(size=(n, 2)), columns=["a", "b"])
+    y = pd.Series((X["a"] + X["b"] + rng.logistic(size=n) > 2).astype(int))
+    return X, y
+
+
+def _small_xgb():
+    return XGBClassifier(n_estimators=20, max_depth=2, n_jobs=1, random_state=0)
+
+
+def test_calibrated_none_returns_the_model_itself():
+    model = LogisticRegression()
+    assert calibrated(model, "none", KFold(3)) is model
+
+
+def test_calibrated_isotonic_is_learned_out_of_fold_and_the_model_refit_on_all_rows():
+    X, y = _noisy()
+    fit, new, inner = X.iloc[:400], X.iloc[400:], KFold(3, shuffle=True, random_state=0)
+    got = calibrated(_small_xgb(), "isotonic", inner).fit(fit, y.iloc[:400]).predict_proba(new)[:, 1]
+    out_of_fold = cross_val_predict(_small_xgb(), fit, y.iloc[:400], cv=inner, method="predict_proba")[:, 1]
+    curve = IsotonicRegression(out_of_bounds="clip").fit(out_of_fold, y.iloc[:400])
+    raw = _small_xgb().fit(fit, y.iloc[:400]).predict_proba(new)[:, 1]
+    assert got == pytest.approx(curve.predict(raw), abs=1e-6)
+
+
+def _stand_ins():
+    return {"scorecard": make_pipeline(SimpleImputer(), LogisticRegression()), "xgboost": _small_xgb()}
+
+
+def test_compare_calibrators_never_see_the_labels_of_the_fold_they_score():
+    X, y = _noisy()
+    cv = KFold(3, shuffle=True, random_state=0)  # splits do not depend on the labels
+    scored = next(iter(cv.split(X)))[1]
+    flipped = y.copy()
+    flipped.iloc[scored] = 1 - flipped.iloc[scored]
+    _, before = compare(_stand_ins(), X, y, cv)
+    _, after = compare(_stand_ins(), X, flipped, cv)
+    others = np.setdiff1d(np.arange(len(y)), scored)
+    assert list(before) == [(m, c) for m in ("scorecard", "xgboost") for c in ("none", "sigmoid", "isotonic")]
+    for key in before:
+        assert before[key][scored] == pytest.approx(after[key][scored], abs=1e-12), key
+        assert not np.allclose(before[key][others], after[key][others]), key  # the flip does matter
+
+
+def test_compare_table_holds_fold_mean_metrics_and_folds_won_on_brier():
+    X, y = _noisy()
+    cv = KFold(3, shuffle=True, random_state=0)
+    table, probabilities = compare(_stand_ins(), X, y, cv)
+    assert list(table.columns) == ["model", "method", "auc", "ks", "gini", "brier", "brier_wins"]
+    assert list(zip(table["model"], table["method"])) == list(probabilities)
+    tests = [test for _, test in cv.split(X)]
+    truth = y.to_numpy()
+    for row in table.itertuples():
+        p = probabilities[row.model, row.method]
+        raw = probabilities[row.model, "none"]
+        auc = np.mean([roc_auc_score(truth[t], p[t]) for t in tests])
+        ks = np.mean([ks_2samp(p[t][truth[t] == 1], p[t][truth[t] == 0]).statistic for t in tests])
+        brier = [np.mean((p[t] - truth[t]) ** 2) for t in tests]
+        wins = sum(b < np.mean((raw[t] - truth[t]) ** 2) for b, t in zip(brier, tests))
+        assert [row.auc, row.ks, row.gini, row.brier] == pytest.approx([auc, ks, 2 * auc - 1, np.mean(brier)])
+        assert row.brier_wins == wins
+    for name in ("scorecard", "xgboost"):
+        rows = table[table["model"] == name].set_index("method")
+        assert rows.loc["none", "brier_wins"] == 0
+        # Platt is monotone within a fold: same ranking, different probabilities.
+        assert rows.loc["sigmoid", ["auc", "ks"]].tolist() == pytest.approx(rows.loc["none", ["auc", "ks"]].tolist())
+        assert not np.allclose(probabilities[name, "sigmoid"], probabilities[name, "none"])
+
+
+def test_evaluate_main_saves_the_table_and_figure_from_training_rows_only(tmp_path, monkeypatch, capsys):
+    stand_ins = {"scorecard": baseline, "xgboost": _small_xgb}
+    monkeypatch.setattr("src.train.scorecard", stand_ins["scorecard"])
+    monkeypatch.setattr("src.train.boosted", stand_ins["xgboost"])
+
+    def run(df, name):
+        data, table, figure = (tmp_path / f"{name}{end}" for end in (".csv", "_table.csv", ".png"))
+        df.set_index("Unnamed: 0").rename_axis(None).to_csv(data)  # blank ID header, as in the real file
+        monkeypatch.setattr("src.train.DATA_PATH", data)
+        monkeypatch.setattr("src.evaluate.TABLE_PATH", table)
+        monkeypatch.setattr("src.evaluate.FIGURE_PATH", figure)
+        evaluate_main()
+        return table.read_bytes(), figure.read_bytes(), capsys.readouterr().out
+
+    df = _credit_frame()
+    train, holdout = split(df)
+    changed = df.copy()
+    features = [c for c in df.columns if c not in ("Unnamed: 0", "SeriousDlqin2yrs")]
+    changed.loc[holdout.index, features] = 7
+    changed.loc[holdout.index, "MonthlyIncome"] = 1e6 + np.arange(len(holdout))
+    assert split(changed)[1].index.equals(holdout.index)
+
+    written, figure, printed = run(df, "a")
+    assert run(changed, "b") == (written, figure, printed)
+    assert b"\r" not in written
+    assert figure.startswith(b"\x89PNG")
+
+    train = clean(train)
+    X, y = train.drop(columns="SeriousDlqin2yrs"), train["SeriousDlqin2yrs"]
+    expected, _ = compare({name: make() for name, make in stand_ins.items()}, X, y, folds())
+    pd.testing.assert_frame_equal(pd.read_csv(tmp_path / "a_table.csv"), expected, check_dtype=False, atol=1e-6)
+    assert expected["auc"].iloc[0] != expected["auc"].iloc[3]  # swapped model labels would show
+    lines = printed.splitlines()
+    assert len(lines) == 7  # header and six rows
+    for line, row in zip(lines[1:], expected.itertuples()):
+        assert line.split() == [
+            row.model, row.method, f"{row.auc:.4f}", f"{row.ks:.4f}", f"{row.gini:.4f}",
+            f"{row.brier:.6f}", str(row.brier_wins),
+        ]

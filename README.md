@@ -2,7 +2,7 @@
 
 > **Result:** Tuned XGBoost scores AUC 0.865 and KS 0.572 against 0.859 and 0.561 for the WoE scorecard (5-fold CV on the training rows; both models' settings were chosen on these folds, so both scores are slightly optimistic).
 
-Status: XGBoost. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
+Status: comparison and calibration. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
 
 ## Problem
 
@@ -25,7 +25,20 @@ Stratified 5-fold CV plus a stratified hold-out. Metrics: AUC, KS, Gini (ranking
 
 No-skill, baseline, scorecard and XGBoost figures are 5-fold CV means on the training rows ([notebooks/02_baseline.ipynb](notebooks/02_baseline.ipynb), [notebooks/03_modeling.ipynb](notebooks/03_modeling.ipynb)); the hold-out has not been used for fitting or scoring.
 
-Figures go here from `reports/figures/`.
+Calibration, raw and calibrated (5-fold CV means on the training rows, from `python -m src.evaluate`, saved in [reports/comparison.csv](reports/comparison.csv)). "Folds won" counts folds with a lower Brier score than the same model uncalibrated.
+
+| Model | Calibration | AUC | KS | Gini | Brier | Folds won |
+|---|---|---|---|---|---|---|
+| WoE scorecard | none | 0.8586 | 0.5609 | 0.7172 | 0.050432 | - |
+| WoE scorecard | sigmoid | 0.8586 | 0.5609 | 0.7172 | 0.050422 | 5/5 |
+| WoE scorecard | isotonic | 0.8584 | 0.5591 | 0.7169 | 0.049975 | 5/5 |
+| XGBoost | none | 0.8653 | 0.5720 | 0.7306 | 0.049270 | - |
+| XGBoost | sigmoid | 0.8653 | 0.5720 | 0.7306 | 0.049276 | 0/5 |
+| XGBoost | isotonic | 0.8650 | 0.5707 | 0.7299 | 0.049251 | 3/5 |
+
+![Calibration plot: observed against predicted default rate for both models, raw and calibrated](reports/figures/calibration.png)
+
+Only isotonic on the scorecard lowers Brier materially, and it costs a little ranking. Sigmoid on the scorecard wins all 5 folds by about 0.00001, and XGBoost gains essentially nothing. In the plot (log axes, out-of-fold predictions pooled), both uncalibrated models over-predict risk in the low-risk bins, the scorecard more than XGBoost. Calibrated probabilities are a separate variant: the points table stays tied to the uncalibrated scorecard.
 
 ## How to reproduce
 
