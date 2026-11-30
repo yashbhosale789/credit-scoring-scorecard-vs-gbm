@@ -24,6 +24,40 @@ def ks_statistic(y_true: np.ndarray, y_score: np.ndarray) -> float:
     return float(np.max(np.abs(tpr - fpr)))
 
 
+def approval_curve(score, y) -> pd.DataFrame:
+    """Approval and bad rate when approving `score >= cutoff`, one row per distinct score, cutoff descending."""
+    score, y = np.asarray(score), np.asarray(y)
+    if not len(score) or len(score) != len(y):
+        raise ValueError("score and y must be non-empty and of equal length")
+    if pd.isna(score).any() or not np.isin(y, (0, 1)).all():
+        raise ValueError("score must have no missing values and y only 0 and 1")
+    groups = pd.DataFrame({"cutoff": score, "bad": y}).groupby("cutoff")["bad"]
+    totals = groups.agg(["size", "sum"]).sort_index(ascending=False).cumsum()
+    return pd.DataFrame(
+        {
+            "cutoff": totals.index,
+            "approval_rate": totals["size"].to_numpy() / len(y),
+            "bad_rate": (totals["sum"] / totals["size"]).to_numpy(),
+        }
+    )
+
+
+def plot_approval(curves: dict[str, pd.DataFrame], cutoff) -> Figure:
+    """Bad rate against approval rate, one line per model, each marked where it approves `score >= cutoff`."""
+    figure = Figure(figsize=(8, 6), layout="constrained")
+    ax = figure.subplots()
+    for name, curve in curves.items():
+        (line,) = ax.plot(curve["approval_rate"], curve["bad_rate"], label=name)
+        approved = curve[curve["cutoff"] >= cutoff]
+        if len(approved):  # cutoffs descend, so the last row is the one in force
+            point = approved.iloc[-1]
+            ax.plot(point["approval_rate"], point["bad_rate"], "o", color=line.get_color())
+    ax.set(xlabel="Approval rate", ylabel="Bad rate among approved", title=f"Circles: cut-off {cutoff}")
+    ax.grid(alpha=0.3)
+    ax.legend()
+    return figure
+
+
 def calibrated(model, method: str, cv):
     """`model` itself for "none", else calibrated on out-of-fold scores within the rows it is fitted on."""
     if method == "none":

@@ -79,7 +79,7 @@ Tests marked `skip` in `tests/test_core.py` define what a function must do. Remo
 **Concept:** Cut-offs  
 **Files:** `notebooks/03_modeling.ipynb`
 
-- [ ] Plot approval rate against bad rate by cut-off.
+- [x] Plot approval rate against bad rate by cut-off.
 
 **Done when:** Figure saved with a recommended cut-off.
 
