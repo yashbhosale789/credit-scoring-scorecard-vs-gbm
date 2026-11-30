@@ -2,7 +2,7 @@
 
 > **Result:** Tuned XGBoost scores AUC 0.865 and KS 0.572 against 0.859 and 0.561 for the WoE scorecard (5-fold CV on the training rows; both models' settings were chosen on these folds, so both scores are slightly optimistic).
 
-Status: comparison and calibration. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
+Status: decision view. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
 
 ## Problem
 
@@ -39,6 +39,19 @@ Calibration, raw and calibrated (5-fold CV means on the training rows, from `pyt
 ![Calibration plot: observed against predicted default rate for both models, raw and calibrated](reports/figures/calibration.png)
 
 Only isotonic on the scorecard lowers Brier materially, and it costs a little ranking. Sigmoid on the scorecard wins all 5 folds by about 0.00001, and XGBoost gains essentially nothing. In the plot (log axes, out-of-fold predictions pooled), both uncalibrated models over-predict risk in the low-risk bins, the scorecard more than XGBoost. Calibrated probabilities are a separate variant: the points table stays tied to the uncalibrated scorecard.
+
+## Decision view
+
+Recommended cut-off: **554 points**, assuming one default costs as much as 10 good loans earn (an assumption, not a figure from the data). Approve at or above it. 5-fold mean +/- sample std, each row scored by a model fitted without it ([notebooks/03_modeling.ipynb](notebooks/03_modeling.ipynb), section 13):
+
+| Model | Approval rate | Bad rate among approved |
+|---|---|---|
+| WoE scorecard | 82.76% +/- 0.50% | 2.63% +/- 0.06% |
+| XGBoost | 81.61% +/- 0.28% | 2.43% +/- 0.03% |
+
+![Bad rate against approval rate for both models, with the cut-off of 554 marked](reports/figures/cutoff.png)
+
+Approving everyone gives a bad rate of 6.70%. The two models approve different shares at the same cut-off, so compare the curves at equal approval, not the two rows alone. These rates describe this dataset only and are slightly optimistic, since both models' settings were chosen on these folds. Leaving income blank can raise a scorecard score by about 25 points, enough to flip a decision near the cut-off. The hold-out is still unused.
 
 ## How to reproduce
 

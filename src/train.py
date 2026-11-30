@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.base import clone
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import make_scorer
@@ -19,6 +20,9 @@ SEED = 42
 ROOT = Path(__file__).resolve().parents[1]
 DATA_PATH = ROOT / "data" / "cs-training.csv"
 POINTS_PATH = ROOT / "reports" / "scorecard_points.csv"
+# 600 points = 50:1 good:bad odds, +20 doubles the odds
+FACTOR = 20 / np.log(2)
+OFFSET = 600 - FACTOR * np.log(50)
 
 
 def folds() -> StratifiedKFold:
@@ -67,13 +71,25 @@ def boosted(**params) -> XGBClassifier:
     return XGBClassifier(**{**defaults, **params})
 
 
+def to_score(p) -> np.ndarray:
+    """Unrounded score of each probability of default `p`; higher is safer."""
+    p = np.asarray(p, dtype=float)
+    return OFFSET + FACTOR * np.log((1 - p) / p)
+
+
+def cutoff_score(cost) -> int:
+    """Lowest whole score to approve when one default costs as much as `cost` good loans earn."""
+    if not cost > 0:
+        raise ValueError(f"cost must be positive, got {cost}")
+    # rounded first: an exact 600 must not become 601 through float noise
+    return int(np.ceil(np.round(OFFSET + FACTOR * np.log(cost), 9)))
+
+
 def _points(model: Pipeline, woe, coef):
     """Integer points on the 600 = 50:1, +20 doubles the odds scale; intercept and offset are shared out."""
     n = len(model[0].features_)
-    factor = 20 / np.log(2)
-    offset = 600 - factor * np.log(50)
     return np.rint(
-        -(woe * coef + model[-1].intercept_[0] / n) * factor + offset / n
+        -(woe * coef + model[-1].intercept_[0] / n) * FACTOR + OFFSET / n
     ).astype(int)
 
 
@@ -96,6 +112,15 @@ def points_table(model: Pipeline) -> pd.DataFrame:
 def score_points(model: Pipeline, X: pd.DataFrame) -> pd.DataFrame:
     """Points per row and kept feature (a row's score is their sum); unseen bins get neutral points."""
     return _points(model, model[0].transform(X), model[-1].coef_[0])
+
+
+def out_of_fold_points(model: Pipeline, X, y, cv) -> np.ndarray:
+    """Each row's scorecard points from a clone of `model` fitted without that row, in row order."""
+    points = np.empty(len(X), dtype=int)
+    for fit_rows, test_rows in cv.split(X, y):
+        fitted = clone(model).fit(X.iloc[fit_rows], y.iloc[fit_rows])
+        points[test_rows] = score_points(fitted, X.iloc[test_rows]).sum(axis=1)
+    return points
 
 
 def main() -> None:

@@ -14,18 +14,27 @@ from sklearn.model_selection import KFold, cross_val_predict
 from sklearn.pipeline import make_pipeline
 from xgboost import XGBClassifier
 
-from src.evaluate import calibrated, compare, ks_statistic
+from src.evaluate import (
+    approval_curve,
+    calibrated,
+    compare,
+    ks_statistic,
+    plot_approval,
+)
 from src.evaluate import main as evaluate_main
 from src.features import LATE_COUNTS, WoeEncoder, apply_woe, clean, fit_woe, split
 from src.train import (
     MONOTONE,
     baseline,
     boosted,
+    cutoff_score,
     folds,
     main,
+    out_of_fold_points,
     points_table,
     score_points,
     scorecard,
+    to_score,
 )
 
 
@@ -688,3 +697,91 @@ def test_evaluate_main_saves_the_table_and_figure_from_training_rows_only(tmp_pa
             row.model, row.method, f"{row.auc:.4f}", f"{row.ks:.4f}", f"{row.gini:.4f}",
             f"{row.brier:.6f}", str(row.brier_wins),
         ]
+
+
+def test_to_score_is_600_at_50_to_1_and_620_at_100_to_1():
+    # float32 as XGBoost returns it; 50 goods to 1 bad is p = 1/51
+    p = np.array([1 / 51, 1 / 101, 1 / 201], dtype=np.float32)
+    assert to_score(p) == pytest.approx([600.0, 620.0, 640.0], abs=1e-4)
+
+
+@pytest.mark.parametrize("cost, score", [(5, 534), (10, 554), (20, 574), (50, 600), (100, 620)])
+def test_cutoff_score_is_the_score_at_odds_of_cost_to_1(cost, score):
+    # 50 and 100 land on whole scores: float noise must not push them up a point
+    assert cutoff_score(cost) == score
+    assert isinstance(cutoff_score(cost), int)
+
+
+@pytest.mark.parametrize("cost", [0, -1, float("nan")])
+def test_cutoff_score_raises_unless_cost_is_positive(cost):
+    with pytest.raises(ValueError):
+        cutoff_score(cost)
+
+
+def test_out_of_fold_points_come_from_a_model_fitted_without_the_row():
+    X, y = _noisy()
+    X.index = X.index[::-1] + 1000  # rows are matched by position, not by label
+    cv = KFold(3, shuffle=True, random_state=0)  # splits do not depend on the labels
+    model = scorecard()
+    got = out_of_fold_points(model, X, y, cv)
+    assert got.dtype.kind == "i" and got.shape == (len(X),)
+    expected = np.empty(len(X), dtype=int)
+    for fit_rows, test_rows in cv.split(X):
+        fitted = scorecard().fit(X.iloc[fit_rows], y.iloc[fit_rows])
+        expected[test_rows] = score_points(fitted, X.iloc[test_rows]).sum(axis=1)
+    assert got.tolist() == expected.tolist()
+    assert not hasattr(model[-1], "coef_")  # the caller's model is left unfitted
+
+    scored = next(iter(cv.split(X)))[1]
+    flipped = y.copy()
+    flipped.iloc[scored] = 1 - flipped.iloc[scored]
+    after = out_of_fold_points(scorecard(), X, flipped, cv)
+    others = np.setdiff1d(np.arange(len(X)), scored)
+    assert after[scored].tolist() == got[scored].tolist()
+    assert after[others].tolist() != got[others].tolist()  # the flip does matter
+
+
+def test_approval_curve_approves_scores_at_or_above_each_cutoff_and_moves_ties_together():
+    y = pd.Series([0, 1, 1, 0, 0], index=[4, 3, 2, 1, 0])  # matched to the scores by position
+    curve = approval_curve([600, 500, 600, 700, 500], y)
+    assert list(curve.columns) == ["cutoff", "approval_rate", "bad_rate"]
+    assert curve["cutoff"].tolist() == [700, 600, 500]
+    assert curve["approval_rate"].tolist() == pytest.approx([1 / 5, 3 / 5, 1.0])
+    assert curve["bad_rate"].tolist() == pytest.approx([0.0, 1 / 3, 2 / 5])  # last row: overall bad rate
+
+
+@pytest.mark.parametrize(
+    "score, y",
+    [([], []), ([1, 2], [0]), ([1, np.nan], [0, 1]), ([1, 2], [0, 2]), ([1, 2], [0, np.nan])],
+    ids=["empty", "lengths", "missing score", "label 2", "missing label"],
+)
+def test_approval_curve_raises_on_bad_input(score, y):
+    with pytest.raises(ValueError):
+        approval_curve(score, y)
+
+
+def test_plot_approval_draws_bad_rate_against_approval_and_marks_the_cutoff():
+    curves = {
+        "a": approval_curve([700, 600, 600, 500, 500], [0, 0, 1, 1, 0]),
+        "b": approval_curve([650, 540, 530, 520], [0, 1, 0, 1]),
+    }
+    ax = plot_approval(curves, 550).axes[0]  # 550 is no model's score
+    lines = {line.get_label(): line for line in ax.get_lines()}
+    assert lines["a"].get_xdata() == pytest.approx([0.2, 0.6, 1.0])
+    assert lines["a"].get_ydata() == pytest.approx([0.0, 1 / 3, 0.4])
+    assert lines["b"].get_xdata() == pytest.approx([0.25, 0.5, 0.75, 1.0])
+    assert lines["b"].get_ydata() == pytest.approx([0.0, 0.5, 1 / 3, 0.5])
+    marks = [line.get_xydata().tolist() for line in ax.get_lines() if line.get_label() not in curves]
+    assert marks == [[pytest.approx([0.6, 1 / 3])], [pytest.approx([0.25, 0.0])]]
+    assert "approval" in ax.get_xlabel().lower() and "bad" in ax.get_ylabel().lower()
+    nobody = plot_approval(curves, 800).axes[0]  # nothing approved: curves only
+    assert [line.get_label() for line in nobody.get_lines()] == ["a", "b"]
+
+
+def test_cutoff_score_rounds_up_not_to_the_nearest_point():
+    assert cutoff_score(1) == 488  # even odds score 487.12
+
+
+def test_plot_approval_marker_includes_the_score_exactly_at_the_cutoff():
+    figure = plot_approval({"a": approval_curve([700, 600, 500], [0, 0, 1])}, 600)
+    assert figure.axes[0].get_lines()[1].get_xdata() == pytest.approx([2 / 3])
