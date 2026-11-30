@@ -785,3 +785,18 @@ def test_cutoff_score_rounds_up_not_to_the_nearest_point():
 def test_plot_approval_marker_includes_the_score_exactly_at_the_cutoff():
     figure = plot_approval({"a": approval_curve([700, 600, 500], [0, 0, 1])}, 600)
     assert figure.axes[0].get_lines()[1].get_xdata() == pytest.approx([2 / 3])
+
+
+def test_holdout_score_ignores_the_labels_of_the_rows_it_scores():
+    from src import holdout
+
+    train = clean(split(_credit_frame())[0])
+    fit, held = train.iloc[:900], train.iloc[900:]
+    flipped = held.assign(SeriousDlqin2yrs=1 - held["SeriousDlqin2yrs"])
+    before, after = holdout.score(fit, held), holdout.score(fit, flipped)
+    for model, (p, points) in before.items():
+        assert np.array_equal(p, after[model][0]) and np.array_equal(points, after[model][1])
+        y = held["SeriousDlqin2yrs"].to_numpy()
+        found = holdout.metrics(y, p, points)
+        assert found["approval_rate"] == np.mean(points >= 554)
+        assert found["bad_rate"] == y[points >= 554].mean()

@@ -1,0 +1,14 @@
+model,metric,value,low,high
+scorecard,auc,0.858089,0.849090,0.866647
+scorecard,ks,0.568711,0.552753,0.587004
+scorecard,gini,0.716178,0.698180,0.733295
+scorecard,brier,0.050313,0.048336,0.052267
+scorecard,approval_rate,0.821212,0.817061,0.825831
+scorecard,bad_rate,0.025309,0.023458,0.027213
+xgboost,auc,0.864798,0.856116,0.873000
+xgboost,ks,0.581606,0.565900,0.600734
+xgboost,gini,0.729597,0.712233,0.745999
+xgboost,brier,0.048684,0.046804,0.050497
+xgboost,approval_rate,0.808762,0.804511,0.813181
+xgboost,bad_rate,0.023133,0.021305,0.025094
+xgboost - scorecard,auc,0.006709,0.004802,0.008646
