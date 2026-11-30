@@ -23,7 +23,16 @@ Stratified 5-fold CV plus a stratified hold-out. Metrics: AUC, KS, Gini (ranking
 | WoE scorecard | 0.859 | 0.561 | 0.717 | 0.0504 |
 | XGBoost (unconstrained) | 0.865 | 0.572 | 0.731 | 0.0493 |
 
-No-skill, baseline, scorecard and XGBoost figures are 5-fold CV means on the training rows ([notebooks/02_baseline.ipynb](notebooks/02_baseline.ipynb), [notebooks/03_modeling.ipynb](notebooks/03_modeling.ipynb)); the hold-out has not been used for fitting or scoring.
+No-skill, baseline, scorecard and XGBoost figures are 5-fold CV means on the training rows ([notebooks/02_baseline.ipynb](notebooks/02_baseline.ipynb), [notebooks/03_modeling.ipynb](notebooks/03_modeling.ipynb)); none of them uses the hold-out.
+
+Hold-out (29,879 rows, 2,002 defaults), scored once after the cut-off was fixed, with both models fitted on all training rows. Brackets are 95% bootstrap intervals. From `python -m src.holdout`, saved in [reports/holdout.csv](reports/holdout.csv).
+
+| Model | AUC | KS | Brier | Approves at 554 | Bad rate at 554 |
+|---|---|---|---|---|---|
+| WoE scorecard | 0.858 (0.849 to 0.867) | 0.569 | 0.0503 | 82.12% | 2.53% |
+| XGBoost | 0.865 (0.856 to 0.873) | 0.582 | 0.0487 | 80.88% | 2.31% |
+
+XGBoost's AUC is 0.0067 higher (0.0048 to 0.0086). Both models score close to their CV figures.
 
 Calibration, raw and calibrated (5-fold CV means on the training rows, from `python -m src.evaluate`, saved in [reports/comparison.csv](reports/comparison.csv)). "Folds won" counts folds with a lower Brier score than the same model uncalibrated.
 
