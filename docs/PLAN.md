@@ -98,6 +98,6 @@ Tests marked `skip` in `tests/test_core.py` define what a function must do. Remo
 - [x] Dumb baseline reported, with lift over it
 - [x] Leakage check stated in the README
 - [x] Seeds fixed, requirements pinned, no data in git
-- [ ] CI passes and no `skip` markers remain for finished work
+- [x] CI passes and no `skip` markers remain for finished work
 - [x] Colab badge or small Streamlit demo
 - [x] README polished (cap about 2 hours)
