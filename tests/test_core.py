@@ -14,6 +14,7 @@ from sklearn.model_selection import KFold, cross_val_predict
 from sklearn.pipeline import make_pipeline
 from xgboost import XGBClassifier
 
+from src import explain
 from src.evaluate import (
     approval_curve,
     calibrated,
@@ -800,3 +801,196 @@ def test_holdout_score_ignores_the_labels_of_the_rows_it_scores():
         found = holdout.metrics(y, p, points)
         assert found["approval_rate"] == np.mean(points >= 554)
         assert found["bad_rate"] == y[points >= 554].mean()
+
+
+def _explain_data(n=600):
+    """Columns a (higher is riskier), noise (the scorecard drops it) and b, with missing values and a shuffled index."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame(rng.normal(size=(n, 3)), columns=["a", "noise", "b"], index=rng.permutation(n) + 1000)
+    y = pd.Series((X["a"] + X["b"] + rng.logistic(size=n) > 2).astype(int), index=X.index)
+    X["noise"] = rng.integers(0, 2, n)
+    X.iloc[::13, 0] = np.nan
+    return X, y
+
+
+def test_contributions_add_up_to_score_minus_mean_score_in_row_and_column_order():
+    X, y = _explain_data()
+    card, boost = scorecard().fit(X, y), _small_xgb().fit(X, y)
+    assert "noise" not in card[0].features_
+    scores = {
+        "card": score_points(card, X).sum(axis=1).to_numpy(),
+        "boost": to_score(boost.predict_proba(X)[:, 1]),
+    }
+    for name, model in (("card", card), ("boost", boost)):
+        got = explain.contributions(model, X)
+        assert got.index.equals(X.index) and list(got.columns) == list(X.columns)
+        assert got.sum(axis=1).to_numpy() == pytest.approx(scores[name] - scores[name].mean(), abs=1e-2)
+        # higher a is riskier, so it costs points
+        assert got.loc[X["a"] > 1, "a"].mean() < 0 < got.loc[X["a"] < -1, "a"].mean()
+        assert not got.isna().any().any()
+    assert (explain.contributions(card, X)["noise"] == 0).all()
+
+
+def test_explain_compare_gives_mean_absolute_points_and_correlation_per_column():
+    card = pd.DataFrame({"a": [-3.0, 0.0, 3.0], "b": [0.0, 0.0, 0.0]})
+    boost = pd.DataFrame({"a": [2.0, 0.0, -2.0], "b": [-1.0, 0.0, 1.0]})
+    got = explain.compare(card, boost)
+    assert list(got.columns) == ["feature", "scorecard", "xgboost", "correlation"]
+    assert got["feature"].tolist() == ["a", "b"]
+    assert got["scorecard"].tolist() == pytest.approx([2.0, 0.0])
+    assert got["xgboost"].tolist() == pytest.approx([4 / 3, 2 / 3])
+    assert got["correlation"].iloc[0] == pytest.approx(-1.0) and np.isnan(got["correlation"].iloc[1])
+
+
+def test_agreement_is_the_share_of_declined_rows_with_the_same_top_reason_and_its_chance_level():
+    # top reasons (most negative) of the first four rows: card a a b b, boost a b b b; the last row is approved
+    card = pd.DataFrame({"a": [-9, -9, 1, 1, -9], "b": [1, 1, -9, -9, 1]})
+    boost = pd.DataFrame({"a": [-9, 1, 1, 1, 1], "b": [1, -9, -9, -9, -9]})
+    declined = pd.Series([True, True, True, True, False])
+    observed, chance = explain.agreement(card, boost, declined)
+    assert observed == pytest.approx(3 / 4)
+    assert chance == pytest.approx(0.5 * 0.25 + 0.5 * 0.75)
+    with pytest.raises(ValueError):
+        explain.agreement(card, boost, pd.Series(False, index=card.index))
+
+
+def test_typical_picks_the_group_row_closest_to_the_group_mean_over_both_models():
+    index = [10, 11, 12, 13, 14]
+    # group is rows 11-14: card mean 3, boost mean 5. Card alone would pick 13; both models pick 12.
+    card = pd.DataFrame({"a": [3, 0, 2, 3, 7]}, index=index)
+    boost = pd.DataFrame({"a": [5, 0, 6, 11, 3]}, index=index)
+    group = pd.Series([False, True, True, True, True], index=index)
+    assert explain.typical(card, boost, group) == 12
+    same = pd.DataFrame({"a": [1, 1, 1, 1, 1]}, index=index)
+    assert explain.typical(same, same, group) == 11  # ties: first
+
+
+def _swarm(figure):
+    """{feature: sorted x of its dots} read back from the beeswarm."""
+    ax = figure.axes[0]
+    names = [t.get_text() for t in ax.get_yticklabels()]
+    dots = np.vstack([np.asarray(c.get_offsets()) for c in ax.collections])
+    return {name: np.sort(dots[np.rint(dots[:, 1]) == row, 0]) for row, name in enumerate(names)}
+
+
+def test_plot_summary_draws_each_columns_points_and_a_seeded_sample_repeats(monkeypatch):
+    rng = np.random.default_rng(4)
+    X = pd.DataFrame(rng.random((300, 11)), columns=[f"f{i}" for i in range(11)])
+    boost = (X - 0.5) * np.arange(1, 12)  # each column has its own spread
+    figure = explain.plot_summary(boost, X)
+    got = _swarm(figure)
+    assert sorted(got) == sorted(X.columns)  # all of them, no "sum of other features" row
+    for name in X.columns:
+        assert got[name] == pytest.approx(np.sort(boost[name]))
+    assert "positive = safer" in figure.axes[0].get_xlabel()
+
+    monkeypatch.setattr("src.explain.SWARM_ROWS", 100)
+    offsets = []
+    for seed in (1, 2):  # whatever the global random state was
+        np.random.seed(seed)
+        axes = explain.plot_summary(boost, X).axes[0]
+        offsets.append(np.vstack([c.get_offsets() for c in axes.collections]))
+    assert len(offsets[0]) == 100 * 11
+    assert np.array_equal(offsets[0], offsets[1])
+
+
+def test_plot_applicants_shows_each_models_points_for_the_right_row_in_the_right_panel():
+    card = pd.DataFrame({"a": [1, 2, 3], "b": [-4, -5, -6]}, index=[7, 8, 9])
+    boost = card * 10
+    figure = explain.plot_applicants(card, boost, {"both": 9, "card only": 7, "xgb only": 8})
+    assert [ax.get_title() for ax in figure.axes] == ["both", "card only", "xgb only"]
+    for ax, row in zip(figure.axes, (9, 7, 8)):
+        bars = {b.get_label(): [patch.get_width() for patch in b] for b in ax.containers}
+        assert bars == {"scorecard": card.loc[row].tolist(), "XGBoost": boost.loc[row].tolist()}
+    assert [t.get_text() for t in figure.axes[0].get_yticklabels()] == ["a", "b"]
+    assert "positive = safer" in figure.get_supxlabel()
+
+
+def test_explain_main_saves_the_table_and_figures_from_training_rows_only(tmp_path, monkeypatch, capsys):
+    single = partial(boosted, n_jobs=1)
+    monkeypatch.setattr("src.train.boosted", single)
+
+    def run(df, name):
+        data = tmp_path / f"{name}.csv"
+        df.set_index("Unnamed: 0").rename_axis(None).to_csv(data)  # blank ID header, as in the real file
+        monkeypatch.setattr("src.train.DATA_PATH", data)
+        paths = [tmp_path / f"{name}{end}" for end in ("_table.csv", "_summary.png", "_applicants.png")]
+        for constant, path in zip(("TABLE_PATH", "SUMMARY_PATH", "APPLICANTS_PATH"), paths):
+            monkeypatch.setattr(f"src.explain.{constant}", path)
+        explain.main()
+        return [path.read_bytes() for path in paths], capsys.readouterr().out
+
+    df = _credit_frame()
+    train, holdout = split(df)
+    changed = df.copy()
+    features = [c for c in df.columns if c not in ("Unnamed: 0", "SeriousDlqin2yrs")]
+    changed.loc[holdout.index, features] = 7
+    changed.loc[holdout.index, "MonthlyIncome"] = 1e6 + np.arange(len(holdout))
+    assert split(changed)[1].index.equals(holdout.index)
+
+    written, printed = run(df, "a")
+    assert run(changed, "b") == (written, printed)
+    assert b"\r" not in written[0]
+    assert written[1].startswith(b"\x89PNG") and written[2].startswith(b"\x89PNG")
+
+    train = clean(train)
+    X, y = train.drop(columns="SeriousDlqin2yrs"), train["SeriousDlqin2yrs"]
+    card, boost = scorecard().fit(X, y), single().fit(X, y)
+    a, b = explain.contributions(card, X), explain.contributions(boost, X)
+    pd.testing.assert_frame_equal(
+        pd.read_csv(tmp_path / "a_table.csv"), explain.compare(a, b), check_dtype=False, atol=1e-6
+    )
+    declined = (score_points(card, X).sum(axis=1) < 554) & (to_score(boost.predict_proba(X)[:, 1]) < 554)
+    observed, chance = explain.agreement(a, b, declined)
+    assert f"declined by both {declined.sum()}" in printed
+    assert f"same top reason {observed:.1%}, by chance {chance:.1%}" in printed
+    assert "interventional SHAP" in printed
+
+
+def test_agreement_takes_the_costliest_column_not_the_kindest_one():
+    # costliest per row: card a a b c, boost a a b a (3 of 4 match); kindest would match only 2 of 4
+    card = pd.DataFrame({"a": [-9, -9, 0, 5], "b": [0, 0, -9, 0], "c": [5, 5, 5, -9]})
+    boost = pd.DataFrame({"a": [-9, -9, 0, -9], "b": [5, 0, -9, 0], "c": [0, 5, 5, 5]})
+    observed, chance = explain.agreement(card, boost, pd.Series(True, index=card.index))
+    assert observed == pytest.approx(3 / 4)
+    assert chance == pytest.approx(0.5 * 0.75 + 0.25 * 0.25)
+
+
+def test_contributions_do_not_depend_on_the_column_order_of_x():
+    X, y = _explain_data()
+    order = ["b", "noise", "a"]
+    for model in (scorecard().fit(X, y), _small_xgb().fit(X, y)):
+        for background in (None, X.iloc[:50]) if hasattr(model, "get_booster") else (None,):
+            expected = explain.contributions(model, X, background)
+            swapped = None if background is None else background[order]
+            got = explain.contributions(model, X[order], swapped)
+            assert list(got.columns) == order
+            pd.testing.assert_frame_equal(got, expected[order])
+
+
+def test_explain_main_draws_each_groups_typical_applicant_with_the_models_in_order(tmp_path, monkeypatch):
+    single = partial(boosted, n_jobs=1)
+    monkeypatch.setattr("src.train.boosted", single)
+    df = _credit_frame()
+    data = tmp_path / "data.csv"
+    df.set_index("Unnamed: 0").rename_axis(None).to_csv(data)
+    monkeypatch.setattr("src.train.DATA_PATH", data)
+    for constant in ("TABLE_PATH", "SUMMARY_PATH", "APPLICANTS_PATH"):
+        monkeypatch.setattr(f"src.explain.{constant}", tmp_path / f"{constant}.png")
+    drawn, real = [], explain.plot_applicants
+    monkeypatch.setattr("src.explain.plot_applicants", lambda *args: drawn.extend(args) or real(*args))
+    explain.main()
+
+    train = clean(split(df)[0])
+    X, y = train.drop(columns="SeriousDlqin2yrs"), train["SeriousDlqin2yrs"]
+    card_model, boost_model = scorecard().fit(X, y), single().fit(X, y)
+    card, boost = explain.contributions(card_model, X), explain.contributions(boost_model, X)
+    by_card = score_points(card_model, X).sum(axis=1) < 554
+    by_boost = pd.Series(to_score(boost_model.predict_proba(X)[:, 1]) < 554, index=X.index)
+    pd.testing.assert_frame_equal(drawn[0], card)
+    pd.testing.assert_frame_equal(drawn[1], boost)
+    assert drawn[2] == {
+        "Declined by both": explain.typical(card, boost, by_card & by_boost),
+        "Declined by the scorecard only": explain.typical(card, boost, by_card & ~by_boost),
+        "Declined by XGBoost only": explain.typical(card, boost, by_boost & ~by_card),
+    }

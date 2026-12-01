@@ -13,6 +13,7 @@ MODULES = [
     "src.features",
     "src.train",
     "src.evaluate",
+    "src.explain",
 ]
 
 
