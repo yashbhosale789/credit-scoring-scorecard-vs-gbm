@@ -7,3 +7,4 @@ __pycache__/
 .ruff_cache/
 *.pt
 kaggle.json
+docs/factory-runs/
