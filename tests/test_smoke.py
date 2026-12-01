@@ -14,6 +14,7 @@ MODULES = [
     "src.train",
     "src.evaluate",
     "src.explain",
+    "src.scoring",
 ]
 
 

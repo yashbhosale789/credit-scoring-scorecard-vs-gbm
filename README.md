@@ -2,7 +2,9 @@
 
 > **Result:** Tuned XGBoost scores AUC 0.865 and KS 0.572 against 0.859 and 0.561 for the WoE scorecard (5-fold CV on the training rows; both models' settings were chosen on these folds, so both scores are slightly optimistic).
 
-Status: explanation comparison. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
+**Ship:** the WoE scorecard, with blank or unusable inputs going to manual review ([why](#which-model-to-ship)).
+
+Status: complete. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
 
 ## Problem
 
@@ -91,6 +93,25 @@ The correlation is 0.95 to 0.98 for utilisation, age and the three late-payment 
 
 Each panel is one applicant, the one closest to the average contributions of the group, so it illustrates the group and does not summarise it.
 
+## Which model to ship
+
+**The WoE scorecard, with XGBoost kept as a challenger.** This is a judgement under the assumption that one default costs 10 good loans, not a result the data settles.
+
+- **What XGBoost buys.** At 554, counting +1 for each good loan approved and -10 for each default, the 5-fold rates give about 0.588 per applicant for the scorecard and 0.598 for XGBoost; the hold-out rates give 0.593 and 0.603. That is about 10 good loans' earnings per 1,000 applicants.
+- **What it costs.** The scorecard is a table of integer points that can be read, audited and scored by hand. XGBoost needs SHAP to explain a decision, its penalty for the same late payment varies between applicants, and it is not constrained to move in the expected direction.
+- **Condition.** A blank can earn more points than a stated value, so a passing application with any blank or unusable value goes to manual review. On the training rows, with the scorecard fitted on all of them, that is 22.85% of approvals, a large queue (their bad rate is 2.04%). Requiring income up front would shrink it; that was not measured. Whether XGBoost has the same weakness was not checked.
+
+If the extra 10 good loans per 1,000 matter more than a readable table, ship XGBoost.
+
+## Demo
+
+```
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Scores one applicant from [reports/scorecard_points.csv](reports/scorecard_points.csv) and applies the rule above. It needs no data or model file.
+
 ## How to reproduce
 
 Get the data first ([data/README.md](data/README.md)), then:
@@ -100,16 +121,47 @@ pip install -r requirements.txt
 python -m src.train
 python -m src.evaluate
 python -m src.explain
+python -m pytest
 ```
+
+`python -m src.holdout` reproduces the hold-out table. It was scored once; do not tune anything against it.
 
 ## Approach
 
-Data, features, validation, models. TBD.
+- **Data.** Give Me Some Credit. After dropping duplicate rows, 20% is held out (stratified, seed 42), leaving 119,512 training rows with a 6.70% default rate.
+- **Cleaning.** Fixed rules that set implausible values to missing ([docs/DECISIONS.md](docs/DECISIONS.md)). No row is dropped from the training set by these rules.
+- **Scorecard.** Weight-of-evidence bins, logistic regression, then points: 600 is 50:1 good to bad odds and 20 points double the odds.
+- **XGBoost.** 300 trees of depth 3, settings picked from a 6-point grid.
+- **Validation.** Stratified 5-fold CV for every choice; the hold-out was scored once at the end.
+
+Lift over the dumb baselines, 5-fold CV:
+
+| Model | AUC above no-skill | AUC above logistic regression | Brier below no-skill |
+|---|---|---|---|
+| WoE scorecard | +0.359 | +0.0065 | 19% |
+| XGBoost | +0.365 | +0.0132 | 21% |
+
+A logistic regression on log-transformed columns reached AUC 0.8550, so part of the scorecard's lift over the plain baseline comes from handling skew.
 
 ## Key findings and limitations
 
-TBD. Include the leakage check from [docs/VALIDATION.md](docs/VALIDATION.md).
+- XGBoost ranks slightly better: hold-out AUC 0.865 against 0.858.
+- Both rely most on revolving utilisation, and usually give the same top reason for a decline.
+- Blank income can raise a scorecard score enough to flip a decline, hence the manual review rule.
+
+**Leakage check.** The hold-out was split off before any analysis. WoE bins, IV and imputation values are learned from the rows a model is fitted on, inside each fold, and tests in `tests/test_core.py` check this. The cleaning thresholds were set by looking at all training rows, and model settings were chosen on the same folds that report them, so CV figures are slightly optimistic. LendingClub was not used.
+
+**Limitations**
+
+- One dataset, with no dates, so there is no out-of-time test.
+- The 10:1 cost is assumed.
+- Only applicants who were given credit have outcomes; rejected applicants are not represented.
+- No fairness review. Age is a model input, which many lenders may not use or may use only under rules.
+- Probabilities are uncalibrated at the cut-off and over-predict risk in the low-risk bins.
 
 ## Next steps
 
-TBD.
+- Re-estimate the cut-off from real loss and margin figures.
+- Test on a later time period.
+- Require stated income, then measure the manual review queue again.
+- Review the model for fairness before any real use.

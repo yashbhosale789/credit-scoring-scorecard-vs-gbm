@@ -8,9 +8,9 @@ Stratified 5-fold CV plus a stratified hold-out. LendingClub stretch only: out-o
 
 Tick each once verified:
 
-- [ ] WoE bins and IV are fitted on training rows only.
-- [ ] LendingClub: drop post-origination columns.
-- [ ] Imputation statistics come from training rows only.
+- [x] WoE bins and IV are fitted on training rows only.
+- LendingClub: drop post-origination columns. Not applicable, the dataset was not used.
+- [x] Imputation statistics come from training rows only.
 
 ## Metric
 
