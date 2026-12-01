@@ -97,9 +97,9 @@ Each panel is one applicant, the one closest to the average contributions of the
 
 **The WoE scorecard, with XGBoost kept as a challenger.** This is a judgement under the assumption that one default costs 10 good loans, not a result the data settles.
 
-- **What XGBoost buys.** At 554, counting +1 for each good loan approved and -10 for each default, the 5-fold rates give about 0.588 per applicant for the scorecard and 0.598 for XGBoost; the hold-out rates give 0.593 and 0.603. That is about 10 good loans' earnings per 1,000 applicants.
+- **What XGBoost buys.** At 554, counting +1 for each good loan approved and -10 for each default, the 5-fold rates give about 0.588 per applicant for the scorecard and 0.598 for XGBoost; the hold-out rates give 0.593 and 0.603. That is about 10 good loans' earnings per 1,000 applicants, before the manual review below.
 - **What it costs.** The scorecard is a table of integer points that can be read, audited and scored by hand. XGBoost needs SHAP to explain a decision, its penalty for the same late payment varies between applicants, and it is not constrained to move in the expected direction.
-- **Condition.** A blank can earn more points than a stated value, so a passing application with any blank or unusable value goes to manual review. On the training rows, with the scorecard fitted on all of them, that is 22.85% of approvals, a large queue (their bad rate is 2.04%). Requiring income up front would shrink it; that was not measured. Whether XGBoost has the same weakness was not checked.
+- **Condition.** A blank can earn more points than a stated value, so a passing application with any blank or unusable value goes to manual review. On the training rows, with the scorecard fitted on all of them, that is 22.85% of approvals, a large queue (their bad rate is 2.04%). The 0.588 above holds only if reviewers approve that whole queue, and it leaves out the cost of reviewing: about 0.146 of it (146 good loans per 1,000 applicants, in-sample) depends on what reviewers decide, far more than the gap between the models. Requiring income up front would shrink it; that was not measured. Whether XGBoost has the same weakness was not checked.
 
 If the extra 10 good loans per 1,000 matter more than a readable table, ship XGBoost.
 
