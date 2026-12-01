@@ -88,8 +88,8 @@ Tests marked `skip` in `tests/test_core.py` define what a function must do. Remo
 **Concept:** SHAP vs points  
 **Files:** `reports/figures/`
 
-- [ ] SHAP summary for XGBoost.
-- [ ] Compare with scorecard contributions for the same applicants.
+- [x] SHAP summary for XGBoost.
+- [x] Compare with scorecard contributions for the same applicants.
 
 **Done when:** Written comparison in the README.
 

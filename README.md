@@ -2,7 +2,7 @@
 
 > **Result:** Tuned XGBoost scores AUC 0.865 and KS 0.572 against 0.859 and 0.561 for the WoE scorecard (5-fold CV on the training rows; both models' settings were chosen on these folds, so both scores are slightly optimistic).
 
-Status: decision view. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
+Status: explanation comparison. Plan: [docs/PLAN.md](docs/PLAN.md). Docs: [docs/README.md](docs/README.md).
 
 ## Problem
 
@@ -60,7 +60,36 @@ Recommended cut-off: **554 points**, assuming one default costs as much as 10 go
 
 ![Bad rate against approval rate for both models, with the cut-off of 554 marked](reports/figures/cutoff.png)
 
-Approving everyone gives a bad rate of 6.70%. The two models approve different shares at the same cut-off, so compare the curves at equal approval, not the two rows alone. These rates describe this dataset only and are slightly optimistic, since both models' settings were chosen on these folds. Leaving income blank can raise a scorecard score by about 25 points, enough to flip a decision near the cut-off. The hold-out is still unused.
+Approving everyone gives a bad rate of 6.70%. The two models approve different shares at the same cut-off, so compare the curves at equal approval, not the two rows alone. These rates describe this dataset only and are slightly optimistic, since both models' settings were chosen on these folds. Leaving income blank can raise a scorecard score by about 25 points, enough to flip a decision near the cut-off.
+
+## Explanation comparison
+
+What each column adds to or takes from a score, in points relative to the average applicant (positive = safer): the scorecard's own integer points against XGBoost's SHAP values (`TreeExplainer`, tree-path) converted to the same scale. Both models are fitted on all training rows, and the rows explained are those same 119,512 rows (in-sample). SHAP describes what the model does with its inputs, not what causes default. The three late-payment columns overlap, so how points split between them should not be read as separate effects. All figures here are from `python -m src.explain`.
+
+Mean absolute points per column, and the correlation between the two models' points across applicants ([reports/contributions.csv](reports/contributions.csv)). The scorecard dropped no column on this data.
+
+| Column | WoE scorecard | XGBoost | Correlation |
+|---|---|---|---|
+| RevolvingUtilizationOfUnsecuredLines | 15.2 | 19.3 | 0.98 |
+| NumberOfTime30-59DaysPastDueNotWorse | 6.9 | 8.0 | 0.97 |
+| age | 5.8 | 6.7 | 0.95 |
+| NumberOfTimes90DaysLate | 4.2 | 5.2 | 0.98 |
+| NumberOfOpenCreditLinesAndLoans | 1.1 | 3.9 | 0.09 |
+| DebtRatio | 5.1 | 3.3 | 0.88 |
+| NumberOfTime60-89DaysPastDueNotWorse | 2.5 | 3.0 | 0.97 |
+| NumberRealEstateLoansOrLines | 4.0 | 2.5 | 0.85 |
+| MonthlyIncome | 0.7 | 2.1 | 0.63 |
+| NumberOfDependents | 0.9 | 0.6 | 0.62 |
+
+The correlation is 0.95 to 0.98 for utilisation, age and the three late-payment columns, 0.88 for DebtRatio, and lowest, 0.09, for the number of open credit lines. For the 90-days-late column, every applicant with exactly one such late payment gets -37.8 points on the scorecard (relative to the average applicant, not to having none); in XGBoost the figure varies between them, from -57.0 (1st percentile) to -30.7 (99th), median -42.2.
+
+![SHAP summary for XGBoost: points per column for a sample of applicants, positive is safer](reports/figures/shap_summary.png)
+
+**Top reason for a decline.** Take each model's costliest column for an applicant. At 554, in-sample, the scorecard declines 20,837 rows, XGBoost 22,109 and both 19,099. Among those declined by both, the two name the same column 89.9% of the time, against 35.5% expected by chance from how often each model names each column. As a check on the SHAP method, on a seeded sample of 2,000 training rows (323 declined by both) the match is 92.3% with tree-path SHAP and 88.9% with interventional SHAP (100 background rows), with chance levels of 34.5% and 31.8%.
+
+![Points per column for one typical applicant declined by both models, by the scorecard only and by XGBoost only, positive is safer](reports/figures/applicants.png)
+
+Each panel is one applicant, the one closest to the average contributions of the group, so it illustrates the group and does not summarise it.
 
 ## How to reproduce
 
@@ -70,6 +99,7 @@ Get the data first ([data/README.md](data/README.md)), then:
 pip install -r requirements.txt
 python -m src.train
 python -m src.evaluate
+python -m src.explain
 ```
 
 ## Approach

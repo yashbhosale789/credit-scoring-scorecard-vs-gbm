@@ -1,0 +1,11 @@
+feature,scorecard,xgboost,correlation
+RevolvingUtilizationOfUnsecuredLines,15.242165,19.290386,0.982422
+age,5.786995,6.696540,0.951846
+NumberOfTime30-59DaysPastDueNotWorse,6.860669,7.998672,0.968681
+DebtRatio,5.079640,3.334341,0.884521
+MonthlyIncome,0.670790,2.091687,0.629236
+NumberOfOpenCreditLinesAndLoans,1.132689,3.879410,0.093125
+NumberOfTimes90DaysLate,4.195236,5.166693,0.978290
+NumberRealEstateLoansOrLines,4.017564,2.469320,0.846875
+NumberOfTime60-89DaysPastDueNotWorse,2.508848,2.994054,0.966224
+NumberOfDependents,0.922648,0.576609,0.617055
